@@ -156,6 +156,12 @@ namespace ARGame.WebAR
                 return;
             }
 
+            if (_surfaceProvider is WebXRHybridSurfaceProvider webxrProvider && webxrProvider.ConsumeWebXRTap())
+            {
+                PlaceBoard(_latestPose);
+                return;
+            }
+
             Pointer pointer = Pointer.current;
             if (pointer == null || !pointer.press.wasPressedThisFrame)
             {

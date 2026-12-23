@@ -12,6 +12,7 @@ namespace ARGame.WebAR
         [Header("Controllers")]
         [SerializeField] private ARPlacementController placementController;
         [SerializeField] private BrowserARSurfaceProvider browserSurfaceProvider;
+        [SerializeField] private WebXRHybridSurfaceProvider webxrSurfaceProvider;
 
         [Header("UI Elements")]
         [SerializeField] private GameObject startPanel;
@@ -50,6 +51,11 @@ namespace ARGame.WebAR
             {
                 browserSurfaceProvider.SessionError += HandleSessionError;
             }
+
+            if (webxrSurfaceProvider != null)
+            {
+                webxrSurfaceProvider.SessionError += HandleSessionError;
+            }
         }
 
         private void OnDisable()
@@ -62,6 +68,11 @@ namespace ARGame.WebAR
             if (browserSurfaceProvider != null)
             {
                 browserSurfaceProvider.SessionError -= HandleSessionError;
+            }
+
+            if (webxrSurfaceProvider != null)
+            {
+                webxrSurfaceProvider.SessionError -= HandleSessionError;
             }
         }
 

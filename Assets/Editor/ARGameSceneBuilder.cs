@@ -80,16 +80,19 @@ namespace ARGame.Editor
             boardInstance.SetActive(false);
 
             GameObject sessionManager = new GameObject("ARSessionManager");
-            BrowserARSurfaceProvider surfaceProvider = sessionManager.AddComponent<BrowserARSurfaceProvider>();
-            AssignObjectRef(surfaceProvider, "targetCamera", mainCamera);
+            BrowserARSurfaceProvider fallbackProvider = sessionManager.AddComponent<BrowserARSurfaceProvider>();
+            AssignObjectRef(fallbackProvider, "targetCamera", mainCamera);
+
+            WebXRHybridSurfaceProvider hybridProvider = sessionManager.AddComponent<WebXRHybridSurfaceProvider>();
+            AssignObjectRef(hybridProvider, "fallbackProvider", fallbackProvider);
 
             ARPlacementController placementController = sessionManager.AddComponent<ARPlacementController>();
-            AssignObjectRef(placementController, "surfaceProviderBehaviour", surfaceProvider);
+            AssignObjectRef(placementController, "surfaceProviderBehaviour", hybridProvider);
             AssignObjectRef(placementController, "reticleObject", reticleInstance);
             AssignObjectRef(placementController, "gameBoardObject", boardInstance);
 
             CreateEventSystem();
-            CreateOverlayUI(placementController, surfaceProvider);
+            CreateOverlayUI(placementController, fallbackProvider, hybridProvider);
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             RegisterSceneInBuildSettings(ScenePath);
@@ -128,6 +131,7 @@ namespace ARGame.Editor
             UniversalAdditionalCameraData urpCam = camGo.AddComponent<UniversalAdditionalCameraData>();
             urpCam.renderPostProcessing = false;
             urpCam.allowHDROutput = false;
+            urpCam.allowXRRendering = true;
             urpCam.renderShadows = true;
 
 #if UNITY_EDITOR
@@ -159,7 +163,7 @@ namespace ARGame.Editor
             uiModule.AssignDefaultActions();
         }
 
-        private static void CreateOverlayUI(ARPlacementController placementController, BrowserARSurfaceProvider browserSurfaceProvider)
+        private static void CreateOverlayUI(ARPlacementController placementController, BrowserARSurfaceProvider browserSurfaceProvider, WebXRHybridSurfaceProvider webxrSurfaceProvider)
         {
             Font uiFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
@@ -257,6 +261,7 @@ namespace ARGame.Editor
 
             AssignObjectRef(uiController, "placementController", placementController);
             AssignObjectRef(uiController, "browserSurfaceProvider", browserSurfaceProvider);
+            AssignObjectRef(uiController, "webxrSurfaceProvider", webxrSurfaceProvider);
             AssignObjectRef(uiController, "startPanel", startPanel);
             AssignObjectRef(uiController, "startSubtitleText", subtitleLabel);
             AssignObjectRef(uiController, "startButton", startButton);

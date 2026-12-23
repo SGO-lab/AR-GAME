@@ -9,5 +9,7 @@ EditorBuildSettings:
     path: Assets/Scenes/ARGameScene.unity
     guid: 16421cf0ee2541742b62d99750079a2c
   m_configObjects:
+    WebXR.Settings: {fileID: 11400000, guid: 06d93455a8d9537428a632b82a0f237b, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
+    com.unity.xr.management.loader_settings: {fileID: 11400000, guid: a629926a67804144ca00e09f8ef58d50, type: 2}
   m_UseUCBPForAssetBundles: 0

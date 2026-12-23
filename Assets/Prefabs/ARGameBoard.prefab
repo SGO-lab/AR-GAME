@@ -615,7 +615,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 956dcb375459b714eb9a94a4adbf75e1, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::ARGame.WebAR.ARGameBoardVisual
+  m_EditorClassIdentifier: ARGame.WebAR::ARGame.WebAR.ARGameBoardVisual
   centerpiece: {fileID: 1039452042683215147}
   rotationSpeed: 45
   bobAmplitude: 0.03
