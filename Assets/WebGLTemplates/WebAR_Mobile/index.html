@@ -140,9 +140,8 @@
         position: fixed;
         z-index: 14;
         display: none;
-        border: 2px solid rgba(16, 185, 129, 0.85);
-        border-radius: 8px;
-        box-shadow: 0 0 12px rgba(16, 185, 129, 0.45);
+        border: 2px solid #10b981;
+        border-radius: 6px;
         pointer-events: none;
         transform: translate(-50%, -50%);
       }
@@ -279,10 +278,13 @@
           }
 
           var self = this;
-          // Run at ~9 Hz to keep Unity WebGL framerate smooth on mobile devices
+          // Use fast native BarcodeDetector at ~6.5 Hz; throttle software jsQR to 4 Hz to avoid freezing Unity WebGL
+          var intervalMs = this._barcodeDetector ? 150 : 250;
           this._qrTimer = setInterval(function () {
-            self.detectQRFrame();
-          }, 110);
+            if (!document.hidden) {
+              self.detectQRFrame();
+            }
+          }, intervalMs);
         },
 
         stopQRTracker: function () {
@@ -340,22 +342,37 @@
           var topDy = (corners[1].y - corners[0].y) * scaleY;
           var rollDeg = Math.atan2(topDy, topDx) * (180 / Math.PI);
 
+          var rawSizeFraction = maxSideScreenPx / viewH;
+          if (!this.qrAnchor.valid) {
+            this.qrAnchor.u = u;
+            this.qrAnchor.v = v;
+            this.qrAnchor.sizeFraction = rawSizeFraction;
+            this.qrAnchor.rollDeg = rollDeg;
+          } else {
+            // Light EMA smoothing inside JS to kill 1-pixel detector jitter
+            var a = 0.35;
+            this.qrAnchor.u += (u - this.qrAnchor.u) * a;
+            this.qrAnchor.v += (v - this.qrAnchor.v) * a;
+            this.qrAnchor.sizeFraction += (rawSizeFraction - this.qrAnchor.sizeFraction) * 0.2;
+            this.qrAnchor.rollDeg = rollDeg;
+          }
           this.qrAnchor.valid = true;
-          this.qrAnchor.u = u;
-          this.qrAnchor.v = v;
-          // Use longest edge so tilting a flat table QR doesn't shrink apparent size and pump distance back
-          this.qrAnchor.sizeFraction = maxSideScreenPx / viewH;
-          this.qrAnchor.rollDeg = rollDeg;
           this.qrAnchor.timestampSec = performance.now() * 0.001;
-          this.setModeBadge("Mode: Camera + Gyro (QR Locked)");
+          if (this._lastBadge !== "qr") {
+            this._lastBadge = "qr";
+            this.setModeBadge("Mode: Camera + Gyro (QR Locked)");
+          }
 
           var lockBox = document.querySelector("#qr-lock-box");
           if (lockBox) {
+            var drawX = this.qrAnchor.u * viewW;
+            var drawY = (1.0 - this.qrAnchor.v) * viewH;
+            var drawSize = this.qrAnchor.sizeFraction * viewH;
             lockBox.style.display = "block";
-            lockBox.style.left = sx + "px";
-            lockBox.style.top = sy + "px";
-            lockBox.style.width = maxSideScreenPx + "px";
-            lockBox.style.height = maxSideScreenPx + "px";
+            lockBox.style.left = Math.round(drawX) + "px";
+            lockBox.style.top = Math.round(drawY) + "px";
+            lockBox.style.width = Math.round(drawSize) + "px";
+            lockBox.style.height = Math.round(drawSize) + "px";
           }
         },
 
@@ -383,7 +400,8 @@
             }
 
             if (!found && typeof jsQR === "function" && this._qrCtx) {
-              var targetW = Math.min(vw, 640);
+              // Keep jsQR scan width compact (320px) so it stays fast on the main thread
+              var targetW = Math.min(vw, 320);
               var targetH = Math.round(vh * (targetW / vw));
               this._qrCanvas.width = targetW;
               this._qrCanvas.height = targetH;
@@ -402,9 +420,12 @@
               }
             }
 
-            if (!found && this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.6) {
+            if (!found && this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.75) {
               this.qrAnchor.valid = false;
-              this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+              if (this._lastBadge !== "gyro") {
+                this._lastBadge = "gyro";
+                this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+              }
               var lockBox = document.querySelector("#qr-lock-box");
               if (lockBox) lockBox.style.display = "none";
             }
@@ -558,8 +579,9 @@
         }
       };
 
+      // Use DPR 1 on mobile devices for dramatically faster WebGL frame rate and lower latency
       if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
-        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        config.devicePixelRatio = 1;
       }
 
       var script = document.createElement("script");

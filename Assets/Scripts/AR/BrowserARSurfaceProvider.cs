@@ -21,9 +21,9 @@ namespace ARGame.WebAR
         [Tooltip("Assumed phone height above the floor plane in browser 3DoF AR mode (meters).")]
         [SerializeField] private float standingCameraHeight = 1.35f;
         [Tooltip("Higher values feel snappier; lower values reduce MEMS gyroscope jitter.")]
-        [SerializeField] private float rotationSmoothSpeed = 14f;
+        [SerializeField] private float rotationSmoothSpeed = 10f;
         [Tooltip("Ignore tiny angular jitter smaller than this threshold (degrees).")]
-        [SerializeField] private float jitterDeadzoneDegrees = 0.25f;
+        [SerializeField] private float jitterDeadzoneDegrees = 0.4f;
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
@@ -108,7 +108,8 @@ namespace ARGame.WebAR
                 }
                 else if (Quaternion.Angle(targetCamera.transform.rotation, targetRot) >= jitterDeadzoneDegrees)
                 {
-                    float t = 1f - Mathf.Exp(-rotationSmoothSpeed * Time.deltaTime);
+                    float dt = Mathf.Min(Time.deltaTime, 0.05f);
+                    float t = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);
                     targetCamera.transform.rotation = Quaternion.Slerp(targetCamera.transform.rotation, targetRot, t);
                 }
             }

@@ -137,7 +137,7 @@ namespace ARGame.Editor
             urpCam.renderPostProcessing = false;
             urpCam.allowHDROutput = false;
             urpCam.allowXRRendering = true;
-            urpCam.renderShadows = true;
+            urpCam.renderShadows = false;
 
 #if UNITY_EDITOR
             camGo.AddComponent<EditorCameraPreviewLook>();
@@ -155,7 +155,7 @@ namespace ARGame.Editor
             light.type = LightType.Directional;
             light.color = Color.white;
             light.intensity = 1.4f;
-            light.shadows = LightShadows.Soft;
+            light.shadows = LightShadows.None;
 
             lightGo.AddComponent<UniversalAdditionalLightData>();
         }

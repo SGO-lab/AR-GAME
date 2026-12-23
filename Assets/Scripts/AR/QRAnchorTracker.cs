@@ -23,11 +23,11 @@ namespace ARGame.WebAR
         [SerializeField] private float maxDistance = 3.5f;
 
         [Header("Smoothing (Direction fast, Distance heavily damped)")]
-        [SerializeField] private float raySmoothSpeed = 20f;
-        [SerializeField] private float distanceSmoothSpeed = 4f;
-        [SerializeField] private float rotationSmoothSpeed = 12f;
+        [SerializeField] private float raySmoothSpeed = 10f;
+        [SerializeField] private float distanceSmoothSpeed = 3f;
+        [SerializeField] private float rotationSmoothSpeed = 8f;
         [Tooltip("Small UV deadzone to ignore 1-pixel detector noise.")]
-        [SerializeField] private float uvDeadzone = 0.004f;
+        [SerializeField] private float uvDeadzone = 0.008f;
 
         public bool IsQRLocked { get; private set; }
 
@@ -111,13 +111,14 @@ namespace ARGame.WebAR
                     }
                     else
                     {
+                        float dt = Mathf.Min(Time.deltaTime, 0.05f);
                         if (Vector2.Distance(_smoothedUV, rawUV) >= uvDeadzone)
                         {
-                            float uvT = 1f - Mathf.Exp(-raySmoothSpeed * Time.deltaTime);
+                            float uvT = 1f - Mathf.Exp(-raySmoothSpeed * dt);
                             _smoothedUV = Vector2.Lerp(_smoothedUV, rawUV, uvT);
                         }
 
-                        float distT = 1f - Mathf.Exp(-distanceSmoothSpeed * Time.deltaTime);
+                        float distT = 1f - Mathf.Exp(-distanceSmoothSpeed * dt);
                         _smoothedDistance = Mathf.Lerp(_smoothedDistance, rawDistance, distT);
                     }
                 }
@@ -129,9 +130,10 @@ namespace ARGame.WebAR
 
             if (_hasFilteredPose && IsQRLocked && gameBoardObject.activeInHierarchy)
             {
+                float dt = Mathf.Min(Time.deltaTime, 0.05f);
                 Ray ray = targetCamera.ViewportPointToRay(new Vector3(_smoothedUV.x, _smoothedUV.y, 0f));
                 Vector3 targetPos = ray.GetPoint(_smoothedDistance);
-                float posT = 1f - Mathf.Exp(-raySmoothSpeed * Time.deltaTime);
+                float posT = 1f - Mathf.Exp(-raySmoothSpeed * dt);
                 gameBoardObject.transform.position = Vector3.Lerp(gameBoardObject.transform.position, targetPos, posT);
 
                 Vector3 toCamera = targetCamera.transform.position - targetPos;
@@ -139,7 +141,7 @@ namespace ARGame.WebAR
                 if (toCamera.sqrMagnitude > 0.001f)
                 {
                     Quaternion targetRot = Quaternion.LookRotation(toCamera.normalized, Vector3.up);
-                    float rotT = 1f - Mathf.Exp(-rotationSmoothSpeed * Time.deltaTime);
+                    float rotT = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);
                     gameBoardObject.transform.rotation = Quaternion.Slerp(gameBoardObject.transform.rotation, targetRot, rotT);
                 }
             }
