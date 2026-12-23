@@ -5,8 +5,8 @@ namespace ARGame.WebAR
 {
     /// <summary>
     /// Continuously tracks the physical QR code inside the live browser camera feed (3DoF fallback mode)
-    /// and smoothly locks the game board onto the QR code's screen ray + filtered distance.
-    /// Automatically pauses when native WebXR 6DoF ARCore tracking is active.
+    /// and locks the game board in LateUpdate (after camera rotation) with a single fast follow stage
+    /// to eliminate execution-order jitter and cascading smoothing lag.
     /// </summary>
     public sealed class QRAnchorTracker : MonoBehaviour
     {
@@ -22,12 +22,10 @@ namespace ARGame.WebAR
         [SerializeField] private float minDistance = 0.30f;
         [SerializeField] private float maxDistance = 3.5f;
 
-        [Header("Smoothing (Direction fast, Distance heavily damped)")]
-        [SerializeField] private float raySmoothSpeed = 10f;
-        [SerializeField] private float distanceSmoothSpeed = 3f;
-        [SerializeField] private float rotationSmoothSpeed = 8f;
-        [Tooltip("Small UV deadzone to ignore 1-pixel detector noise.")]
-        [SerializeField] private float uvDeadzone = 0.008f;
+        [Header("Responsiveness (Single-Stage Smoothing)")]
+        [SerializeField] private float followSpeed = 18f;
+        [SerializeField] private float distanceSmoothSpeed = 4f;
+        [SerializeField] private float rotationSmoothSpeed = 14f;
 
         public bool IsQRLocked { get; private set; }
 
@@ -37,9 +35,9 @@ namespace ARGame.WebAR
 
         private readonly float[] _qrBuffer = new float[5];
         private float _lastTimestamp;
-        private Vector2 _smoothedUV;
+        private Vector2 _targetUV;
         private float _smoothedDistance;
-        private bool _hasFilteredPose;
+        private bool _hasPose;
 #endif
 
         private void Awake()
@@ -58,7 +56,8 @@ namespace ARGame.WebAR
             }
         }
 
-        private void Update()
+        // LateUpdate guarantees BrowserARSurfaceProvider has already rotated targetCamera for this frame.
+        private void LateUpdate()
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
             if (targetCamera == null || gameBoardObject == null)
@@ -67,14 +66,12 @@ namespace ARGame.WebAR
                 return;
             }
 
-            // Native WebXR 6DoF ARCore manages camera tracking directly
             if (hybridProvider != null && hybridProvider.IsUsingWebXR)
             {
                 IsQRLocked = false;
                 return;
             }
 
-            // Wait until the user has started AR (don't show board behind StartPanel)
             if (placementController != null && placementController.State == ARGameState.WaitingToStart)
             {
                 IsQRLocked = false;
@@ -90,7 +87,6 @@ namespace ARGame.WebAR
                 float sizeFraction = _qrBuffer[2];
                 float timestamp = _qrBuffer[4];
 
-                // Ensure the board appears as soon as the QR is locked in camera view
                 if (!gameBoardObject.activeSelf && sizeFraction > 0.015f)
                 {
                     gameBoardObject.SetActive(true);
@@ -102,23 +98,15 @@ namespace ARGame.WebAR
                     float focalFraction = 0.5f / Mathf.Tan(targetCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
                     float rawDistance = Mathf.Clamp((printedQRSizeMeters * focalFraction) / sizeFraction, minDistance, maxDistance);
 
-                    Vector2 rawUV = new Vector2(u, v);
-                    if (!_hasFilteredPose)
+                    _targetUV = new Vector2(u, v);
+                    if (!_hasPose)
                     {
-                        _smoothedUV = rawUV;
                         _smoothedDistance = rawDistance;
-                        _hasFilteredPose = true;
+                        _hasPose = true;
                     }
                     else
                     {
-                        float dt = Mathf.Min(Time.deltaTime, 0.05f);
-                        if (Vector2.Distance(_smoothedUV, rawUV) >= uvDeadzone)
-                        {
-                            float uvT = 1f - Mathf.Exp(-raySmoothSpeed * dt);
-                            _smoothedUV = Vector2.Lerp(_smoothedUV, rawUV, uvT);
-                        }
-
-                        float distT = 1f - Mathf.Exp(-distanceSmoothSpeed * dt);
+                        float distT = 1f - Mathf.Exp(-distanceSmoothSpeed * Mathf.Min(Time.deltaTime, 0.05f));
                         _smoothedDistance = Mathf.Lerp(_smoothedDistance, rawDistance, distT);
                     }
                 }
@@ -128,12 +116,12 @@ namespace ARGame.WebAR
                 IsQRLocked = false;
             }
 
-            if (_hasFilteredPose && IsQRLocked && gameBoardObject.activeInHierarchy)
+            if (_hasPose && IsQRLocked && gameBoardObject.activeInHierarchy)
             {
                 float dt = Mathf.Min(Time.deltaTime, 0.05f);
-                Ray ray = targetCamera.ViewportPointToRay(new Vector3(_smoothedUV.x, _smoothedUV.y, 0f));
+                Ray ray = targetCamera.ViewportPointToRay(new Vector3(_targetUV.x, _targetUV.y, 0f));
                 Vector3 targetPos = ray.GetPoint(_smoothedDistance);
-                float posT = 1f - Mathf.Exp(-raySmoothSpeed * dt);
+                float posT = 1f - Mathf.Exp(-followSpeed * dt);
                 gameBoardObject.transform.position = Vector3.Lerp(gameBoardObject.transform.position, targetPos, posT);
 
                 Vector3 toCamera = targetCamera.transform.position - targetPos;

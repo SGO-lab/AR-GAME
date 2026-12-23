@@ -112,6 +112,7 @@ namespace ARGame.Editor
             PlayerSettings.WebGL.template = "PROJECT:WebAR_Mobile";
             PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
             PlayerSettings.WebGL.decompressionFallback = true;
+            PlayerSettings.WebGL.memorySize = 64;
             PlayerSettings.WebGL.maximumMemorySize = 512;
             PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.WebGL, ManagedStrippingLevel.High);
         }

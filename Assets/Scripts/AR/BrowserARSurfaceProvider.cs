@@ -20,10 +20,8 @@ namespace ARGame.WebAR
         [Header("WebGL Standing Height & IMU Filtering")]
         [Tooltip("Assumed phone height above the floor plane in browser 3DoF AR mode (meters).")]
         [SerializeField] private float standingCameraHeight = 1.35f;
-        [Tooltip("Higher values feel snappier; lower values reduce MEMS gyroscope jitter.")]
-        [SerializeField] private float rotationSmoothSpeed = 10f;
-        [Tooltip("Ignore tiny angular jitter smaller than this threshold (degrees).")]
-        [SerializeField] private float jitterDeadzoneDegrees = 0.4f;
+        [Tooltip("Higher values feel snappier with lower latency.")]
+        [SerializeField] private float rotationSmoothSpeed = 22f;
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
@@ -106,7 +104,7 @@ namespace ARGame.WebAR
                     targetCamera.transform.rotation = targetRot;
                     _hasInitialRotation = true;
                 }
-                else if (Quaternion.Angle(targetCamera.transform.rotation, targetRot) >= jitterDeadzoneDegrees)
+                else
                 {
                     float dt = Mathf.Min(Time.deltaTime, 0.05f);
                     float t = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);

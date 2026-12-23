@@ -138,12 +138,17 @@
 
       #qr-lock-box {
         position: fixed;
+        left: 0;
+        top: 0;
+        width: 100px;
+        height: 100px;
         z-index: 14;
         display: none;
         border: 2px solid #10b981;
         border-radius: 6px;
         pointer-events: none;
-        transform: translate(-50%, -50%);
+        transform-origin: center center;
+        will-change: transform;
       }
     </style>
   </head>
@@ -198,7 +203,7 @@
       }
 
       // Force WebGL context alpha transparency and prevent opaque black backbuffer clears
-      // so the live rear <video> camera feed stays visible behind Unity's canvas.
+      // without calling gl.getParameter() every frame (which stalls mobile GPUs).
       (function patchCanvasForTransparentWebAR(targetCanvas) {
         var origGetContext = targetCanvas.getContext.bind(targetCanvas);
         targetCanvas.getContext = function (type, attrs) {
@@ -208,18 +213,40 @@
           var gl = origGetContext(type, attrs);
           if (gl && (type === "webgl2" || type === "webgl" || type === "experimental-webgl") && !gl.__webarClearPatched) {
             gl.__webarClearPatched = true;
+            var currentFB = null;
+            var maskR = true, maskG = true, maskB = true, maskA = true;
+            var ccR = 0, ccG = 0, ccB = 0, ccA = 0;
+
+            var origBindFB = gl.bindFramebuffer.bind(gl);
+            gl.bindFramebuffer = function (target, fb) {
+              if (target === gl.FRAMEBUFFER || target === gl.DRAW_FRAMEBUFFER) {
+                currentFB = fb;
+              }
+              origBindFB(target, fb);
+            };
+
+            var origColorMask = gl.colorMask.bind(gl);
+            gl.colorMask = function (r, g, b, a) {
+              maskR = !!r; maskG = !!g; maskB = !!b; maskA = !!a;
+              origColorMask(r, g, b, a);
+            };
+
+            var origClearColor = gl.clearColor.bind(gl);
+            gl.clearColor = function (r, g, b, a) {
+              ccR = r; ccG = g; ccB = b; ccA = a;
+              origClearColor(r, g, b, a);
+            };
+
             var origClear = gl.clear.bind(gl);
             gl.clear = function (mask) {
-              if (gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && (mask & gl.COLOR_BUFFER_BIT)) {
-                var cm = gl.getParameter(gl.COLOR_WRITEMASK);
-                if (cm && !cm[0] && !cm[1] && !cm[2] && cm[3]) {
+              if (currentFB === null && (mask & 0x4000)) {
+                if (!maskR && !maskG && !maskB && maskA) {
                   return;
                 }
-                var cc = gl.getParameter(gl.COLOR_CLEAR_VALUE);
-                if (cc && cc[3] !== 0) {
-                  gl.clearColor(cc[0], cc[1], cc[2], 0);
+                if (ccA !== 0) {
+                  origClearColor(ccR, ccG, ccB, 0);
                   origClear(mask);
-                  gl.clearColor(cc[0], cc[1], cc[2], cc[3]);
+                  origClearColor(ccR, ccG, ccB, ccA);
                   return;
                 }
               }
@@ -349,11 +376,10 @@
             this.qrAnchor.sizeFraction = rawSizeFraction;
             this.qrAnchor.rollDeg = rollDeg;
           } else {
-            // Light EMA smoothing inside JS to kill 1-pixel detector jitter
-            var a = 0.35;
-            this.qrAnchor.u += (u - this.qrAnchor.u) * a;
-            this.qrAnchor.v += (v - this.qrAnchor.v) * a;
-            this.qrAnchor.sizeFraction += (rawSizeFraction - this.qrAnchor.sizeFraction) * 0.2;
+            // Keep JS smoothing light so Unity LateUpdate() owns the single smooth follow stage
+            this.qrAnchor.u += (u - this.qrAnchor.u) * 0.65;
+            this.qrAnchor.v += (v - this.qrAnchor.v) * 0.65;
+            this.qrAnchor.sizeFraction += (rawSizeFraction - this.qrAnchor.sizeFraction) * 0.25;
             this.qrAnchor.rollDeg = rollDeg;
           }
           this.qrAnchor.valid = true;
@@ -365,14 +391,11 @@
 
           var lockBox = document.querySelector("#qr-lock-box");
           if (lockBox) {
-            var drawX = this.qrAnchor.u * viewW;
-            var drawY = (1.0 - this.qrAnchor.v) * viewH;
-            var drawSize = this.qrAnchor.sizeFraction * viewH;
+            var drawX = this.qrAnchor.u * viewW - 50;
+            var drawY = (1.0 - this.qrAnchor.v) * viewH - 50;
+            var s = (this.qrAnchor.sizeFraction * viewH) / 100;
             lockBox.style.display = "block";
-            lockBox.style.left = Math.round(drawX) + "px";
-            lockBox.style.top = Math.round(drawY) + "px";
-            lockBox.style.width = Math.round(drawSize) + "px";
-            lockBox.style.height = Math.round(drawSize) + "px";
+            lockBox.style.transform = "translate3d(" + drawX.toFixed(1) + "px," + drawY.toFixed(1) + "px,0) scale(" + s.toFixed(3) + ")";
           }
         },
 
@@ -457,7 +480,6 @@
           window.WebARBridge.alpha = e.alpha;
           window.WebARBridge.beta = e.beta;
           window.WebARBridge.gamma = e.gamma;
-          window.WebARBridge.screenAngle = window.WebARBridge.getScreenAngle();
           window.WebARBridge.hasGyro = true;
         },
 
@@ -498,6 +520,7 @@
               unityShowBanner("Motion sensor permission denied; aiming may be limited.", "warning");
             }
 
+            window.WebARBridge.screenAngle = window.WebARBridge.getScreenAngle();
             window.addEventListener("deviceorientationabsolute", this.onOrientation, true);
             window.addEventListener("deviceorientation", this.onOrientation, true);
             window.addEventListener("orientationchange", function () {
@@ -508,11 +531,13 @@
               throw new Error("Camera API (getUserMedia) is unavailable in this browser.");
             }
 
+            // 640x480 @ 30fps cuts mobile GPU video-compositing bandwidth & QR decode time drastically
             this.stream = await navigator.mediaDevices.getUserMedia({
               video: {
                 facingMode: { ideal: "environment" },
-                width: { ideal: 1280 },
-                height: { ideal: 720 }
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+                frameRate: { ideal: 30, max: 30 }
               },
               audio: false
             });
