@@ -42,7 +42,13 @@
         font-size: 14px;
       }
 
+      .btn-row {
+        display: flex;
+        gap: 10px;
+      }
+
       button {
+        flex: 1;
         padding: 12px 16px;
         border: none;
         border-radius: 10px;
@@ -53,18 +59,49 @@
         cursor: pointer;
       }
 
+      button.secondary {
+        background: #10b981;
+        color: #052e1f;
+      }
+
       #qr-box {
         display: flex;
         justify-content: center;
-        padding: 18px;
+        align-items: center;
         background: #ffffff;
         border-radius: 12px;
+        padding: 8px;
+      }
+
+      #qr-canvas {
+        width: min(320px, 100%);
+        height: auto;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        display: block;
       }
 
       .url-preview {
         font-size: 12px;
         color: #34d399;
         word-break: break-all;
+      }
+
+      .warn {
+        display: none;
+        font-size: 12px;
+        color: #fbbf24;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+
+      .hint {
+        margin: 0;
+        font-size: 12px;
+        color: #94a3b8;
+        line-height: 1.45;
       }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
@@ -73,12 +110,12 @@
     <div class="card">
       <h2 style="margin:0;">AR Game QR Code Generator</h2>
       <p style="margin:0; font-size:13px; color:#94a3b8;">
-        Print or place this QR code on your image/poster. Scanning it with an Android or iOS camera opens the browser Unity AR game directly.
+        Print or place this QR code on your image/poster. Use the Download PNG button so the required white border stays intact.
       </p>
 
       <div>
-        <label for="base-url">Hosted Game URL (index.html)</label>
-        <input id="base-url" type="url" placeholder="https://yourdomain.com/index.html">
+        <label for="base-url">Hosted Game URL (HTTPS recommended)</label>
+        <input id="base-url" type="url" placeholder="https://sgo-lab.github.io/AR-GAME/">
       </div>
 
       <div>
@@ -86,37 +123,131 @@
         <input id="target-id" type="text" value="poster1">
       </div>
 
-      <button id="gen-btn">Generate QR Code</button>
+      <div class="btn-row">
+        <button id="gen-btn" type="button">Generate QR</button>
+        <button id="dl-btn" class="secondary" type="button">Download PNG</button>
+      </div>
+
+      <div class="warn" id="url-warn"></div>
       <div class="url-preview" id="url-preview"></div>
-      <div id="qr-box"></div>
+      <div id="qr-box">
+        <canvas id="qr-canvas" width="512" height="512"></canvas>
+      </div>
+      <div id="qr-scratch" style="display:none;"></div>
+
+      <p class="hint">
+        Note: For security, Android &amp; iOS camera apps do not auto-redirect silently — they display a clickable link banner you must tap to open the game in the browser.
+      </p>
     </div>
 
     <script>
       const baseInput = document.getElementById("base-url");
       const targetInput = document.getElementById("target-id");
       const genBtn = document.getElementById("gen-btn");
-      const qrBox = document.getElementById("qr-box");
+      const dlBtn = document.getElementById("dl-btn");
+      const qrCanvas = document.getElementById("qr-canvas");
+      const qrScratch = document.getElementById("qr-scratch");
       const urlPreview = document.getElementById("url-preview");
+      const urlWarn = document.getElementById("url-warn");
 
-      // Default to index.html next to this file when hosted on HTTPS
-      baseInput.value = new URL("index.html", window.location.href).toString();
+      // Prefer the shorter directory URL (e.g. https://sgo-lab.github.io/AR-GAME/) for a less dense QR code.
+      // Never default to file:// if opened directly from disk.
+      if (window.location.protocol === "https:" || window.location.protocol === "http:") {
+        baseInput.value = new URL("./", window.location.href).toString();
+      } else {
+        baseInput.value = "https://sgo-lab.github.io/AR-GAME/";
+      }
 
-      function renderQR() {
-        const url = new URL(baseInput.value.trim());
-        const target = targetInput.value.trim();
-        if (target) {
-          url.searchParams.set("target", target);
+      function showWarning(msg) {
+        if (!msg) {
+          urlWarn.style.display = "none";
+          urlWarn.textContent = "";
+          return;
         }
-        const finalUrl = url.toString();
-        urlPreview.textContent = finalUrl;
-        qrBox.innerHTML = "";
-        new QRCode(qrBox, {
-          text: finalUrl,
-          width: 240,
-          height: 240,
+        urlWarn.textContent = msg;
+        urlWarn.style.display = "block";
+      }
+
+      function drawCrispQR(text) {
+        qrScratch.innerHTML = "";
+        const instance = new QRCode(qrScratch, {
+          text: text,
+          width: 256,
+          height: 256,
           correctLevel: QRCode.CorrectLevel.M
         });
+
+        const ctx = qrCanvas.getContext("2d");
+        ctx.imageSmoothingEnabled = false;
+
+        // Draw exact integer-sized modules with a full 4-module white quiet zone (ISO 18004)
+        const model = instance && instance._oQRCode;
+        if (model && typeof model.getModuleCount === "function" && typeof model.isDark === "function") {
+          const count = model.getModuleCount();
+          const quietModules = 4;
+          const totalModules = count + quietModules * 2;
+          const cellSize = Math.max(8, Math.floor(600 / totalModules));
+          const size = totalModules * cellSize;
+
+          qrCanvas.width = size;
+          qrCanvas.height = size;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, size, size);
+
+          ctx.fillStyle = "#000000";
+          for (let r = 0; r < count; r++) {
+            for (let c = 0; c < count; c++) {
+              if (model.isDark(r, c)) {
+                ctx.fillRect((c + quietModules) * cellSize, (r + quietModules) * cellSize, cellSize, cellSize);
+              }
+            }
+          }
+          return;
+        }
+
+        // Fallback: copy qrcodejs canvas with generous white border
+        const srcCanvas = qrScratch.querySelector("canvas");
+        if (srcCanvas) {
+          const pad = 48;
+          qrCanvas.width = srcCanvas.width + pad * 2;
+          qrCanvas.height = srcCanvas.height + pad * 2;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, qrCanvas.width, qrCanvas.height);
+          ctx.drawImage(srcCanvas, pad, pad);
+        }
       }
+
+      function renderQR() {
+        let parsed;
+        try {
+          parsed = new URL(baseInput.value.trim());
+        } catch (_) {
+          showWarning("Please enter a valid full URL starting with https://");
+          return;
+        }
+
+        if (parsed.protocol !== "https:") {
+          showWarning("Warning: Phone cameras may refuse to open non-HTTPS links, and WebAR camera access requires HTTPS.");
+        } else {
+          showWarning("");
+        }
+
+        const target = targetInput.value.trim();
+        if (target) {
+          parsed.searchParams.set("target", target);
+        }
+        const finalUrl = parsed.toString();
+        urlPreview.textContent = finalUrl;
+        drawCrispQR(finalUrl);
+      }
+
+      dlBtn.addEventListener("click", () => {
+        const target = (targetInput.value.trim() || "ar-game").replace(/[^a-zA-Z0-9_-]/g, "_");
+        const link = document.createElement("a");
+        link.download = "qr-" + target + ".png";
+        link.href = qrCanvas.toDataURL("image/png");
+        link.click();
+      });
 
       genBtn.addEventListener("click", renderQR);
       renderQR();
