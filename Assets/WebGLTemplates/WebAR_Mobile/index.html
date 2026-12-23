@@ -135,6 +135,17 @@
         font-weight: 600;
         pointer-events: none;
       }
+
+      #qr-lock-box {
+        position: fixed;
+        z-index: 14;
+        display: none;
+        border: 2px solid rgba(16, 185, 129, 0.85);
+        border-radius: 8px;
+        box-shadow: 0 0 12px rgba(16, 185, 129, 0.45);
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+      }
     </style>
   </head>
   <body>
@@ -152,6 +163,7 @@
 
       <div id="unity-warning"></div>
       <div id="webar-mode-badge"></div>
+      <div id="qr-lock-box"></div>
       <button id="webxr-enter-ar-btn" type="button">Enter 6DoF WebXR AR</button>
     </div>
 
@@ -313,15 +325,17 @@
 
           var scaleX = drawW / vidW;
           var scaleY = drawH / vidH;
-          var sideSum = 0;
+          var maxSideScreenPx = 0;
           for (var i = 0; i < 4; i++) {
             var a = corners[i];
             var b = corners[(i + 1) % 4];
             var dx = (b.x - a.x) * scaleX;
             var dy = (b.y - a.y) * scaleY;
-            sideSum += Math.hypot(dx, dy);
+            var sideLen = Math.hypot(dx, dy);
+            if (sideLen > maxSideScreenPx) {
+              maxSideScreenPx = sideLen;
+            }
           }
-          var avgSideScreenPx = sideSum * 0.25;
           var topDx = (corners[1].x - corners[0].x) * scaleX;
           var topDy = (corners[1].y - corners[0].y) * scaleY;
           var rollDeg = Math.atan2(topDy, topDx) * (180 / Math.PI);
@@ -329,10 +343,20 @@
           this.qrAnchor.valid = true;
           this.qrAnchor.u = u;
           this.qrAnchor.v = v;
-          this.qrAnchor.sizeFraction = avgSideScreenPx / viewH;
+          // Use longest edge so tilting a flat table QR doesn't shrink apparent size and pump distance back
+          this.qrAnchor.sizeFraction = maxSideScreenPx / viewH;
           this.qrAnchor.rollDeg = rollDeg;
           this.qrAnchor.timestampSec = performance.now() * 0.001;
           this.setModeBadge("Mode: Camera + Gyro (QR Locked)");
+
+          var lockBox = document.querySelector("#qr-lock-box");
+          if (lockBox) {
+            lockBox.style.display = "block";
+            lockBox.style.left = sx + "px";
+            lockBox.style.top = sy + "px";
+            lockBox.style.width = maxSideScreenPx + "px";
+            lockBox.style.height = maxSideScreenPx + "px";
+          }
         },
 
         detectQRFrame: async function () {
@@ -359,7 +383,7 @@
             }
 
             if (!found && typeof jsQR === "function" && this._qrCtx) {
-              var targetW = Math.min(vw, 480);
+              var targetW = Math.min(vw, 640);
               var targetH = Math.round(vh * (targetW / vw));
               this._qrCanvas.width = targetW;
               this._qrCanvas.height = targetH;
@@ -381,6 +405,8 @@
             if (!found && this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.6) {
               this.qrAnchor.valid = false;
               this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+              var lockBox = document.querySelector("#qr-lock-box");
+              if (lockBox) lockBox.style.display = "none";
             }
           } finally {
             this._qrBusy = false;
