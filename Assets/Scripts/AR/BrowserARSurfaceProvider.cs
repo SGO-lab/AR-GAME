@@ -17,19 +17,13 @@ namespace ARGame.WebAR
         [SerializeField] private float maxRaycastDistance = 12f;
         [SerializeField] private float fallbackDistance = 2.0f;
 
-        [Header("WebGL Standing Height")]
+        [Header("WebGL Standing Height & IMU Filtering")]
         [Tooltip("Assumed phone height above the floor plane in browser 3DoF AR mode (meters).")]
         [SerializeField] private float standingCameraHeight = 1.35f;
-
-        [Header("IMU / Gyro Smoothing")]
-        [Tooltip("Ignore micro-jitter smaller than this angle (degrees) when holding the phone still.")]
-        [SerializeField] private float gyroDeadbandDegrees = 0.18f;
-        [Tooltip("Smoothing speed for small hand tremor (lower = steadier).")]
-        [SerializeField] private float gyroSlowSmoothSpeed = 7f;
-        [Tooltip("Smoothing speed for fast pans (higher = less lag).")]
-        [SerializeField] private float gyroFastSmoothSpeed = 22f;
-        [Tooltip("Angle (degrees) at which smoothing reaches full fast speed.")]
-        [SerializeField] private float gyroFastAngleThreshold = 10f;
+        [Tooltip("Higher values feel snappier; lower values reduce MEMS gyroscope jitter.")]
+        [SerializeField] private float rotationSmoothSpeed = 14f;
+        [Tooltip("Ignore tiny angular jitter smaller than this threshold (degrees).")]
+        [SerializeField] private float jitterDeadzoneDegrees = 0.25f;
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
@@ -39,8 +33,7 @@ namespace ARGame.WebAR
         private static extern int WebAR_GetOrientation(float[] outValues);
 
         private readonly float[] _orientationBuffer = new float[4];
-        private bool _hasSmoothedRotation;
-        private Quaternion _smoothedRotation = Quaternion.identity;
+        private bool _hasInitialRotation;
 #endif
 
         public bool IsSessionReady { get; private set; }
@@ -79,13 +72,6 @@ namespace ARGame.WebAR
         // Invoked from WebARBridge JS via SendMessage
         public void OnWebARSessionStarted(string _)
         {
-#if UNITY_WEBGL && !UNITY_EDITOR
-            if (targetCamera != null)
-            {
-                targetCamera.transform.position = new Vector3(0f, planeHeightY + standingCameraHeight, 0f);
-            }
-            _hasSmoothedRotation = false;
-#endif
             LastError = string.Empty;
             IsSessionReady = true;
             SessionStarted?.Invoke();
@@ -109,31 +95,22 @@ namespace ARGame.WebAR
 
             if (WebAR_GetOrientation(_orientationBuffer) == 1)
             {
-                Quaternion rawRotation = ConvertBrowserOrientationToUnity(
+                Quaternion targetRot = ConvertBrowserOrientationToUnity(
                     _orientationBuffer[0],
                     _orientationBuffer[1],
                     _orientationBuffer[2],
                     _orientationBuffer[3]);
 
-                if (!_hasSmoothedRotation)
+                if (!_hasInitialRotation)
                 {
-                    _smoothedRotation = rawRotation;
-                    _hasSmoothedRotation = true;
-                    targetCamera.transform.rotation = _smoothedRotation;
-                    return;
+                    targetCamera.transform.rotation = targetRot;
+                    _hasInitialRotation = true;
                 }
-
-                float angleDelta = Quaternion.Angle(_smoothedRotation, rawRotation);
-                if (angleDelta < gyroDeadbandDegrees)
+                else if (Quaternion.Angle(targetCamera.transform.rotation, targetRot) >= jitterDeadzoneDegrees)
                 {
-                    return;
+                    float t = 1f - Mathf.Exp(-rotationSmoothSpeed * Time.deltaTime);
+                    targetCamera.transform.rotation = Quaternion.Slerp(targetCamera.transform.rotation, targetRot, t);
                 }
-
-                float speedFactor = Mathf.Clamp01(angleDelta / Mathf.Max(0.1f, gyroFastAngleThreshold));
-                float smoothSpeed = Mathf.Lerp(gyroSlowSmoothSpeed, gyroFastSmoothSpeed, speedFactor);
-                float t = 1f - Mathf.Exp(-smoothSpeed * Mathf.Min(Time.unscaledDeltaTime, 0.1f));
-                _smoothedRotation = Quaternion.Slerp(_smoothedRotation, rawRotation, t);
-                targetCamera.transform.rotation = _smoothedRotation;
             }
 #endif
         }
