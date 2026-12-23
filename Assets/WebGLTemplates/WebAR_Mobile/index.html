@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>{{{ PRODUCT_NAME }}}</title>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0b0f17;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+
+      #webar-container {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100dvh;
+        overflow: hidden;
+      }
+
+      #webar-camera-feed {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        z-index: 1;
+        pointer-events: none;
+        background: #0b0f17;
+      }
+
+      #unity-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100% !important;
+        height: 100% !important;
+        z-index: 2;
+        background: transparent !important;
+        display: block;
+      }
+
+      #webar-loading {
+        position: absolute;
+        inset: 0;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: rgba(11, 15, 23, 0.92);
+        color: #f8fafc;
+        padding: 24px;
+        text-align: center;
+      }
+
+      #webar-title {
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+      }
+
+      #webar-subtitle {
+        font-size: 13px;
+        color: #94a3b8;
+      }
+
+      #unity-progress-bar-empty {
+        width: min(260px, 72vw);
+        height: 10px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+
+      #unity-progress-bar-full {
+        width: 0%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #38bdf8, #34d399);
+        transition: width 0.12s ease-out;
+      }
+
+      #unity-warning {
+        position: fixed;
+        top: env(safe-area-inset-top, 12px);
+        left: 12px;
+        right: 12px;
+        z-index: 20;
+        display: none;
+        font-size: 13px;
+        color: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="webar-container">
+      <video id="webar-camera-feed" autoplay playsinline muted></video>
+      <canvas id="unity-canvas" tabindex="-1"></canvas>
+
+      <div id="webar-loading">
+        <div id="webar-title">{{{ PRODUCT_NAME }}}</div>
+        <div id="unity-progress-bar-empty">
+          <div id="unity-progress-bar-full"></div>
+        </div>
+        <div id="webar-subtitle">Loading WebAR experience...</div>
+      </div>
+
+      <div id="unity-warning"></div>
+    </div>
+
+    <script>
+      var canvas = document.querySelector("#unity-canvas");
+      var videoEl = document.querySelector("#webar-camera-feed");
+      var loadingOverlay = document.querySelector("#webar-loading");
+      var progressBarFull = document.querySelector("#unity-progress-bar-full");
+      var warningBanner = document.querySelector("#unity-warning");
+
+      function unityShowBanner(msg, type) {
+        function updateBannerVisibility() {
+          warningBanner.style.display = warningBanner.children.length ? "block" : "none";
+        }
+        var div = document.createElement("div");
+        div.innerHTML = msg;
+        div.style.padding = "10px 12px";
+        div.style.borderRadius = "8px";
+        div.style.marginBottom = "6px";
+        if (type === "error") {
+          div.style.background = "rgba(220, 38, 38, 0.92)";
+        } else {
+          div.style.background = type === "warning" ? "rgba(217, 119, 6, 0.92)" : "rgba(30, 41, 59, 0.92)";
+          setTimeout(function () {
+            if (div.parentNode) {
+              warningBanner.removeChild(div);
+              updateBannerVisibility();
+            }
+          }, 5000);
+        }
+        warningBanner.appendChild(div);
+        updateBannerVisibility();
+      }
+
+      // Cross-platform Android Chrome + iOS Safari camera & gyroscope bridge for Unity WebGL
+      window.WebARBridge = {
+        alpha: 0,
+        beta: 90,
+        gamma: 0,
+        screenAngle: 0,
+        hasGyro: false,
+        started: false,
+        stream: null,
+
+        getScreenAngle: function () {
+          if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === "number") {
+            return window.screen.orientation.angle;
+          }
+          if (typeof window.orientation === "number") {
+            return window.orientation;
+          }
+          return 0;
+        },
+
+        onOrientation: function (e) {
+          if (e.alpha === null || e.beta === null || e.gamma === null) {
+            return;
+          }
+          window.WebARBridge.alpha = e.alpha;
+          window.WebARBridge.beta = e.beta;
+          window.WebARBridge.gamma = e.gamma;
+          window.WebARBridge.screenAngle = window.WebARBridge.getScreenAngle();
+          window.WebARBridge.hasGyro = true;
+        },
+
+        permissionPromise: null,
+
+        primeIOSOrientationPermission: function () {
+          if (this.permissionPromise) {
+            return this.permissionPromise;
+          }
+          if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+            this.permissionPromise = DeviceOrientationEvent.requestPermission().catch(function () { return "denied"; });
+          } else {
+            this.permissionPromise = Promise.resolve("granted");
+          }
+          return this.permissionPromise;
+        },
+
+        startSession: async function (callbackObjectName) {
+          if (this.started) {
+            if (window.unityInstance) {
+              window.unityInstance.SendMessage(callbackObjectName, "OnWebARSessionStarted", "");
+            }
+            return;
+          }
+
+          if (!window.isSecureContext) {
+            var httpsMsg = "Camera requires HTTPS on mobile browsers.";
+            unityShowBanner(httpsMsg, "error");
+            if (window.unityInstance) {
+              window.unityInstance.SendMessage(callbackObjectName, "OnWebARSessionError", httpsMsg);
+            }
+            return;
+          }
+
+          try {
+            var perm = await this.primeIOSOrientationPermission();
+            if (perm !== "granted") {
+              unityShowBanner("Motion sensor permission denied; aiming may be limited.", "warning");
+            }
+
+            window.addEventListener("deviceorientation", this.onOrientation, true);
+            window.addEventListener("orientationchange", function () {
+              window.WebARBridge.screenAngle = window.WebARBridge.getScreenAngle();
+            });
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+              throw new Error("Camera API (getUserMedia) is unavailable in this browser.");
+            }
+
+            this.stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: "environment" },
+                width: { ideal: 1280 },
+                height: { ideal: 720 }
+              },
+              audio: false
+            });
+
+            videoEl.srcObject = this.stream;
+            videoEl.setAttribute("playsinline", "true");
+            await videoEl.play();
+
+            this.started = true;
+            if (window.unityInstance) {
+              window.unityInstance.SendMessage(callbackObjectName, "OnWebARSessionStarted", "");
+            }
+          } catch (err) {
+            var msg = (err && err.message) ? err.message : String(err);
+            unityShowBanner("AR Camera Error: " + msg, "error");
+            if (window.unityInstance) {
+              window.unityInstance.SendMessage(callbackObjectName, "OnWebARSessionError", msg);
+            }
+          }
+        }
+      };
+
+      // Prime iOS 13+ DeviceOrientation permission inside a direct DOM user gesture on the canvas.
+      canvas.addEventListener("touchend", function () {
+        if (!window.WebARBridge.started) {
+          window.WebARBridge.primeIOSOrientationPermission();
+        }
+      }, { passive: true });
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/{{{ LOADER_FILENAME }}}";
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + "/{{{ DATA_FILENAME }}}",
+        frameworkUrl: buildUrl + "/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+        workerUrl: buildUrl + "/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+        codeUrl: buildUrl + "/{{{ CODE_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+        symbolsUrl: buildUrl + "/{{{ SYMBOLS_FILENAME }}}",
+#endif
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+        productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+        productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+        showBanner: unityShowBanner,
+        webglContextAttributes: {
+          alpha: true,
+          preserveDrawingBuffer: false
+        }
+      };
+
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      }
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = function () {
+        createUnityInstance(canvas, config, function (progress) {
+          progressBarFull.style.width = (100 * progress) + "%";
+        }).then(function (unityInstance) {
+          window.unityInstance = unityInstance;
+          loadingOverlay.style.display = "none";
+        }).catch(function (message) {
+          unityShowBanner("Failed to start WebGL: " + message, "error");
+        });
+      };
+
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>
