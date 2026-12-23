@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <title>AR_Game</title>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
     <style>
       html, body {
         margin: 0;
@@ -228,12 +229,161 @@
         usingAbsoluteOrientation: false,
         started: false,
         stream: null,
+        qrAnchor: {
+          valid: false,
+          u: 0.5,
+          v: 0.5,
+          sizeFraction: 0.1,
+          rollDeg: 0,
+          timestampSec: 0
+        },
+        _qrTimer: null,
+        _qrCanvas: null,
+        _qrCtx: null,
+        _barcodeDetector: null,
+        _qrBusy: false,
 
         setModeBadge: function (text) {
           var badge = document.querySelector("#webar-mode-badge");
           if (badge) {
             badge.textContent = text;
             badge.style.display = "block";
+          }
+        },
+
+        startQRTracker: function () {
+          if (this._qrTimer) {
+            return;
+          }
+          this._qrCanvas = document.createElement("canvas");
+          this._qrCtx = this._qrCanvas.getContext("2d", { willReadFrequently: true });
+
+          if ("BarcodeDetector" in window) {
+            try {
+              this._barcodeDetector = new BarcodeDetector({ formats: ["qr_code"] });
+            } catch (_) {
+              this._barcodeDetector = null;
+            }
+          }
+
+          var self = this;
+          // Run at ~9 Hz to keep Unity WebGL framerate smooth on mobile devices
+          this._qrTimer = setInterval(function () {
+            self.detectQRFrame();
+          }, 110);
+        },
+
+        stopQRTracker: function () {
+          if (this._qrTimer) {
+            clearInterval(this._qrTimer);
+            this._qrTimer = null;
+          }
+          this.qrAnchor.valid = false;
+        },
+
+        updateQRAnchorFromCorners: function (corners, vidW, vidH) {
+          if (!corners || corners.length < 4 || !vidW || !vidH) {
+            return;
+          }
+          var cx = (corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25;
+          var cy = (corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25;
+
+          // Match CSS object-fit: cover projection so QR aligns with what user sees on screen
+          var viewW = window.innerWidth || 1;
+          var viewH = window.innerHeight || 1;
+          var videoAspect = vidW / vidH;
+          var viewAspect = viewW / viewH;
+          var drawW, drawH, offsetX, offsetY;
+          if (videoAspect > viewAspect) {
+            drawH = viewH;
+            drawW = viewH * videoAspect;
+            offsetX = (drawW - viewW) * 0.5;
+            offsetY = 0;
+          } else {
+            drawW = viewW;
+            drawH = viewW / videoAspect;
+            offsetX = 0;
+            offsetY = (drawH - viewH) * 0.5;
+          }
+
+          var sx = (cx / vidW) * drawW - offsetX;
+          var sy = (cy / vidH) * drawH - offsetY;
+          var u = sx / viewW;
+          var v = 1.0 - (sy / viewH);
+
+          var scaleX = drawW / vidW;
+          var scaleY = drawH / vidH;
+          var sideSum = 0;
+          for (var i = 0; i < 4; i++) {
+            var a = corners[i];
+            var b = corners[(i + 1) % 4];
+            var dx = (b.x - a.x) * scaleX;
+            var dy = (b.y - a.y) * scaleY;
+            sideSum += Math.hypot(dx, dy);
+          }
+          var avgSideScreenPx = sideSum * 0.25;
+          var topDx = (corners[1].x - corners[0].x) * scaleX;
+          var topDy = (corners[1].y - corners[0].y) * scaleY;
+          var rollDeg = Math.atan2(topDy, topDx) * (180 / Math.PI);
+
+          this.qrAnchor.valid = true;
+          this.qrAnchor.u = u;
+          this.qrAnchor.v = v;
+          this.qrAnchor.sizeFraction = avgSideScreenPx / viewH;
+          this.qrAnchor.rollDeg = rollDeg;
+          this.qrAnchor.timestampSec = performance.now() * 0.001;
+          this.setModeBadge("Mode: Camera + Gyro (QR Locked)");
+        },
+
+        detectQRFrame: async function () {
+          if (!this.started || this._qrBusy || !videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) {
+            return;
+          }
+          this._qrBusy = true;
+          try {
+            var nowSec = performance.now() * 0.001;
+            var found = false;
+            var vw = videoEl.videoWidth;
+            var vh = videoEl.videoHeight;
+
+            if (this._barcodeDetector) {
+              try {
+                var results = await this._barcodeDetector.detect(videoEl);
+                if (results && results.length > 0 && results[0].cornerPoints && results[0].cornerPoints.length >= 4) {
+                  this.updateQRAnchorFromCorners(results[0].cornerPoints, vw, vh);
+                  found = true;
+                }
+              } catch (_) {
+                this._barcodeDetector = null;
+              }
+            }
+
+            if (!found && typeof jsQR === "function" && this._qrCtx) {
+              var targetW = Math.min(vw, 480);
+              var targetH = Math.round(vh * (targetW / vw));
+              this._qrCanvas.width = targetW;
+              this._qrCanvas.height = targetH;
+              this._qrCtx.drawImage(videoEl, 0, 0, targetW, targetH);
+              var img = this._qrCtx.getImageData(0, 0, targetW, targetH);
+              var code = jsQR(img.data, targetW, targetH, { inversionAttempts: "dontInvert" });
+              if (code && code.location) {
+                var loc = code.location;
+                this.updateQRAnchorFromCorners([
+                  loc.topLeftCorner,
+                  loc.topRightCorner,
+                  loc.bottomRightCorner,
+                  loc.bottomLeftCorner
+                ], targetW, targetH);
+                found = true;
+              }
+            }
+
+            if (!found && this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.6) {
+              this.qrAnchor.valid = false;
+              this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+            }
+          } finally {
+            this._qrBusy = false;
           }
         },
 
@@ -335,6 +485,7 @@
 
             this.started = true;
             this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+            this.startQRTracker();
             if (window.unityInstance) {
               window.unityInstance.SendMessage(callbackObjectName, "OnWebARSessionStarted", "");
             }

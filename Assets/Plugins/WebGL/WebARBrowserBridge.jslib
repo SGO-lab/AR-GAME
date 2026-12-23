@@ -22,5 +22,24 @@ mergeInto(LibraryManager.library, {
         HEAPF32[idx + 2] = 0;
         HEAPF32[idx + 3] = 0;
         return 0;
+    },
+
+    WebAR_GetQRAnchor: function (outFloatPtr) {
+        var idx = outFloatPtr >> 2;
+        var a = window.WebARBridge && window.WebARBridge.qrAnchor;
+        if (a && a.valid) {
+            HEAPF32[idx] = a.u;
+            HEAPF32[idx + 1] = a.v;
+            HEAPF32[idx + 2] = a.sizeFraction;
+            HEAPF32[idx + 3] = a.rollDeg;
+            HEAPF32[idx + 4] = a.timestampSec;
+            return 1;
+        }
+        HEAPF32[idx] = 0;
+        HEAPF32[idx + 1] = 0;
+        HEAPF32[idx + 2] = 0;
+        HEAPF32[idx + 3] = 0;
+        HEAPF32[idx + 4] = 0;
+        return 0;
     }
 });

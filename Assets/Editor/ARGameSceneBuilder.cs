@@ -86,6 +86,11 @@ namespace ARGame.Editor
             WebXRHybridSurfaceProvider hybridProvider = sessionManager.AddComponent<WebXRHybridSurfaceProvider>();
             AssignObjectRef(hybridProvider, "fallbackProvider", fallbackProvider);
 
+            QRAnchorTracker qrAnchorTracker = sessionManager.AddComponent<QRAnchorTracker>();
+            AssignObjectRef(qrAnchorTracker, "targetCamera", mainCamera);
+            AssignObjectRef(qrAnchorTracker, "gameBoardObject", boardInstance);
+            AssignObjectRef(qrAnchorTracker, "hybridProvider", hybridProvider);
+
             ARPlacementController placementController = sessionManager.AddComponent<ARPlacementController>();
             AssignObjectRef(placementController, "surfaceProviderBehaviour", hybridProvider);
             AssignObjectRef(placementController, "reticleObject", reticleInstance);
