@@ -105,7 +105,7 @@
   </head>
   <body>
     <div id="webar-container">
-      <video id="webar-camera-feed" autoplay playsinline muted></video>
+      <video id="webar-camera-feed" autoplay playsinline webkit-playsinline muted></video>
       <canvas id="unity-canvas" tabindex="-1"></canvas>
 
       <div id="webar-loading">
@@ -149,6 +149,39 @@
         warningBanner.appendChild(div);
         updateBannerVisibility();
       }
+
+      // Force WebGL context alpha transparency and prevent opaque black backbuffer clears
+      // so the live rear <video> camera feed stays visible behind Unity's canvas.
+      (function patchCanvasForTransparentWebAR(targetCanvas) {
+        var origGetContext = targetCanvas.getContext.bind(targetCanvas);
+        targetCanvas.getContext = function (type, attrs) {
+          if (type === "webgl2" || type === "webgl" || type === "experimental-webgl") {
+            attrs = Object.assign({}, attrs || {}, { alpha: true });
+          }
+          var gl = origGetContext(type, attrs);
+          if (gl && (type === "webgl2" || type === "webgl" || type === "experimental-webgl") && !gl.__webarClearPatched) {
+            gl.__webarClearPatched = true;
+            var origClear = gl.clear.bind(gl);
+            gl.clear = function (mask) {
+              if (gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && (mask & gl.COLOR_BUFFER_BIT)) {
+                var cm = gl.getParameter(gl.COLOR_WRITEMASK);
+                if (cm && !cm[0] && !cm[1] && !cm[2] && cm[3]) {
+                  return;
+                }
+                var cc = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+                if (cc && cc[3] !== 0) {
+                  gl.clearColor(cc[0], cc[1], cc[2], 0);
+                  origClear(mask);
+                  gl.clearColor(cc[0], cc[1], cc[2], cc[3]);
+                  return;
+                }
+              }
+              origClear(mask);
+            };
+          }
+          return gl;
+        };
+      })(canvas);
 
       // Cross-platform Android Chrome + iOS Safari camera & gyroscope bridge for Unity WebGL
       window.WebARBridge = {
@@ -238,7 +271,16 @@
 
             videoEl.srcObject = this.stream;
             videoEl.setAttribute("playsinline", "true");
+            videoEl.setAttribute("webkit-playsinline", "true");
+            videoEl.muted = true;
             await videoEl.play();
+
+            // Verify video actually outputs frames
+            setTimeout(function () {
+              if (!videoEl.videoWidth || !videoEl.videoHeight) {
+                unityShowBanner("Camera stream started but no frames received. Check browser camera permissions.", "warning");
+              }
+            }, 2500);
 
             this.started = true;
             if (window.unityInstance) {
