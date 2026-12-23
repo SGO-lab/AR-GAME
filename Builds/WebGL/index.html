@@ -357,59 +357,75 @@
         });
       };
 
-      // Wrap navigator.xr.requestSession so silent rejections in webxr.jspre show real errors
-      // and retry with 'local' if a phone rejects 'local-floor'.
+      // Wrap navigator.xr.requestSession so silent rejections in webxr.jspre show real errors,
+      // cascade through simpler WebXR configs, and fall back to live camera + gyro if unsupported.
       (function patchWebXRRequestSession() {
         if (!navigator.xr || typeof navigator.xr.requestSession !== "function") {
           return;
         }
         var origRequestSession = navigator.xr.requestSession.bind(navigator.xr);
         navigator.xr.requestSession = async function (mode, options) {
-          try {
-            var session = await origRequestSession(mode, options);
-            if (mode === "immersive-ar" && webxrARBtn) {
-              webxrARBtn.style.display = "none";
-              session.addEventListener("end", function () {
-                if (window.WebARBridge.isWebXRARSupported) {
-                  webxrARBtn.style.display = "block";
-                }
-              });
-            }
-            return session;
-          } catch (err) {
-            var errName = err && err.name ? err.name : "";
-            var errMsg = err && err.message ? err.message : String(err);
+          if (mode !== "immersive-ar") {
+            return origRequestSession(mode, options);
+          }
 
-            if (mode === "immersive-ar" && errName === "NotSupportedError" && options && Array.isArray(options.requiredFeatures) && options.requiredFeatures.indexOf("local-floor") >= 0) {
-              try {
-                var fallbackOpts = Object.assign({}, options, { requiredFeatures: ["local"] });
-                var fallbackSession = await origRequestSession(mode, fallbackOpts);
-                if (webxrARBtn) {
-                  webxrARBtn.style.display = "none";
-                  fallbackSession.addEventListener("end", function () {
-                    if (window.WebARBridge.isWebXRARSupported) {
-                      webxrARBtn.style.display = "block";
-                    }
-                  });
-                }
-                return fallbackSession;
-              } catch (err2) {
-                errName = err2 && err2.name ? err2.name : errName;
-                errMsg = err2 && err2.message ? err2.message : String(err2);
+          var candidates = [
+            options || {},
+            { requiredFeatures: ["local"], optionalFeatures: ["hit-test"] },
+            { requiredFeatures: [], optionalFeatures: ["local", "hit-test"] },
+            {}
+          ];
+
+          var lastErr = null;
+          for (var i = 0; i < candidates.length; i++) {
+            try {
+              var session = await origRequestSession(mode, candidates[i]);
+              // Match refSpace requested inside webxr.jspre onSessionStarted if we fell back from local-floor
+              if (i > 0 && window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.WebXR && window.unityInstance.Module.WebXR.Settings) {
+                window.unityInstance.Module.WebXR.Settings.ARRequiredReferenceSpace = ["local"];
+              }
+              if (webxrARBtn) {
+                webxrARBtn.style.display = "none";
+                session.addEventListener("end", function () {
+                  if (window.WebARBridge.isWebXRARSupported) {
+                    webxrARBtn.style.display = "block";
+                  }
+                });
+              }
+              return session;
+            } catch (err) {
+              lastErr = err;
+              var errName = err && err.name ? err.name : "";
+              // Only retry alternative feature sets for NotSupportedError
+              if (errName !== "NotSupportedError") {
+                break;
               }
             }
+          }
 
-            console.error("[WebXR] requestSession failed:", errName, errMsg);
-            if (mode === "immersive-ar" && errName === "SecurityError") {
-              unityShowBanner("Tap the green 'Enter 6DoF WebXR AR' button at the bottom to start AR.", "warning");
-            } else {
-              unityShowBanner("WebXR Error (" + errName + "): " + errMsg, "error");
-            }
+          var finalName = lastErr && lastErr.name ? lastErr.name : "";
+          var finalMsg = lastErr && lastErr.message ? lastErr.message : String(lastErr);
+          console.error("[WebXR] requestSession failed:", finalName, finalMsg, options);
+
+          if (finalName === "SecurityError") {
+            unityShowBanner("Tap the green 'Enter 6DoF WebXR AR' button at the bottom to start AR.", "warning");
             if (window.WebARBridge.isWebXRARSupported && webxrARBtn) {
               webxrARBtn.style.display = "block";
             }
-            throw err;
+          } else if (finalName === "NotSupportedError") {
+            unityShowBanner("WebXR 6DoF is not supported on this device/ARCore setup — switching to Camera + Gyro AR.", "warning");
+            if (webxrARBtn) {
+              webxrARBtn.style.display = "none";
+            }
+            window.WebARBridge.isWebXRARSupported = false;
+            window.WebARBridge.startSession("ARSessionManager");
+          } else {
+            unityShowBanner("WebXR Error (" + finalName + "): " + finalMsg, "error");
+            if (window.WebARBridge.isWebXRARSupported && webxrARBtn) {
+              webxrARBtn.style.display = "block";
+            }
           }
+          throw lastErr;
         };
       })();
 
