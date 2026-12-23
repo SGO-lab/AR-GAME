@@ -24,11 +24,14 @@ namespace ARGame.WebAR
         [SerializeField] private GameObject gameBoardObject;
 
         [Header("Reticle Animation")]
-        [SerializeField] private float reticleSmoothSpeed = 14f;
+        [SerializeField] private float reticleSmoothSpeed = 12f;
+        [SerializeField] private float reticlePositionDeadband = 0.004f;
+        [SerializeField] private float reticleAngleDeadband = 0.5f;
 
         private IWebARSurfaceProvider _surfaceProvider;
         private Pose _latestPose;
         private bool _hasValidPose;
+        private bool _reticleNeedsSnap = true;
         private float _sessionStartTime;
 
         public ARGameState State { get; private set; } = ARGameState.WaitingToStart;
@@ -138,14 +141,36 @@ namespace ARGame.WebAR
             if (reticleObject.activeSelf != _hasValidPose)
             {
                 reticleObject.SetActive(_hasValidPose);
+                if (_hasValidPose)
+                {
+                    _reticleNeedsSnap = true;
+                }
             }
 
-            if (_hasValidPose)
+            if (!_hasValidPose)
             {
-                float t = 1f - Mathf.Exp(-reticleSmoothSpeed * Time.deltaTime);
-                reticleObject.transform.position = Vector3.Lerp(reticleObject.transform.position, _latestPose.position, t);
-                reticleObject.transform.rotation = Quaternion.Slerp(reticleObject.transform.rotation, _latestPose.rotation, t);
+                return;
             }
+
+            if (_reticleNeedsSnap)
+            {
+                reticleObject.transform.SetPositionAndRotation(_latestPose.position, _latestPose.rotation);
+                _reticleNeedsSnap = false;
+                return;
+            }
+
+            float posDelta = Vector3.Distance(reticleObject.transform.position, _latestPose.position);
+            float angDelta = Quaternion.Angle(reticleObject.transform.rotation, _latestPose.rotation);
+            if (posDelta < reticlePositionDeadband && angDelta < reticleAngleDeadband)
+            {
+                return;
+            }
+
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+            float speed = posDelta > 0.25f ? reticleSmoothSpeed * 1.8f : reticleSmoothSpeed;
+            float t = 1f - Mathf.Exp(-speed * dt);
+            reticleObject.transform.position = Vector3.Lerp(reticleObject.transform.position, _latestPose.position, t);
+            reticleObject.transform.rotation = Quaternion.Slerp(reticleObject.transform.rotation, _latestPose.rotation, t);
         }
 
         private void CheckTapToPlace()

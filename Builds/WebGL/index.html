@@ -180,18 +180,41 @@
           var gl = origGetContext(type, attrs);
           if (gl && (type === "webgl2" || type === "webgl" || type === "experimental-webgl") && !gl.__webarClearPatched) {
             gl.__webarClearPatched = true;
+            // Cache GL state in JS to avoid per-frame gl.getParameter() pipeline stalls on mobile GPUs
+            var boundFB = null;
+            var maskR = true, maskG = true, maskB = true, maskA = true;
+            var clearR = 0, clearG = 0, clearB = 0, clearA = 0;
+
+            var origBindFB = gl.bindFramebuffer.bind(gl);
+            gl.bindFramebuffer = function (target, fb) {
+              if (target === gl.FRAMEBUFFER || target === gl.DRAW_FRAMEBUFFER) {
+                boundFB = fb;
+              }
+              origBindFB(target, fb);
+            };
+
+            var origColorMask = gl.colorMask.bind(gl);
+            gl.colorMask = function (r, g, b, a) {
+              maskR = !!r; maskG = !!g; maskB = !!b; maskA = !!a;
+              origColorMask(r, g, b, a);
+            };
+
+            var origClearColor = gl.clearColor.bind(gl);
+            gl.clearColor = function (r, g, b, a) {
+              clearR = r; clearG = g; clearB = b; clearA = a;
+              origClearColor(r, g, b, a);
+            };
+
             var origClear = gl.clear.bind(gl);
             gl.clear = function (mask) {
-              if (gl.getParameter(gl.FRAMEBUFFER_BINDING) === null && (mask & gl.COLOR_BUFFER_BIT)) {
-                var cm = gl.getParameter(gl.COLOR_WRITEMASK);
-                if (cm && !cm[0] && !cm[1] && !cm[2] && cm[3]) {
+              if (boundFB === null && (mask & gl.COLOR_BUFFER_BIT)) {
+                if (!maskR && !maskG && !maskB && maskA) {
                   return;
                 }
-                var cc = gl.getParameter(gl.COLOR_CLEAR_VALUE);
-                if (cc && cc[3] !== 0) {
-                  gl.clearColor(cc[0], cc[1], cc[2], 0);
+                if (clearA !== 0) {
+                  origClearColor(clearR, clearG, clearB, 0);
                   origClear(mask);
-                  gl.clearColor(cc[0], cc[1], cc[2], cc[3]);
+                  origClearColor(clearR, clearG, clearB, clearA);
                   return;
                 }
               }
@@ -340,8 +363,9 @@
         }
       };
 
+      // Cap mobile DPR at 1.5 for smoother frame rate and lower heat during WebAR tracking
       if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
-        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
       }
 
       var script = document.createElement("script");
