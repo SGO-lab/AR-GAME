@@ -6,7 +6,6 @@
     <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <title>AR_Game</title>
-    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
     <style>
       html, body {
         margin: 0;
@@ -273,12 +272,14 @@
           v: 0.5,
           sizeFraction: 0.1,
           rollDeg: 0,
-          timestampSec: 0
+          timestampSec: 0,
+          cornersUV: [0, 0, 0, 0, 0, 0, 0, 0]
         },
         _qrTimer: null,
         _qrCanvas: null,
         _qrCtx: null,
         _barcodeDetector: null,
+        _qrWorker: null,
         _qrBusy: false,
 
         setModeBadge: function (text) {
@@ -305,13 +306,48 @@
           }
 
           var self = this;
-          // Use fast native BarcodeDetector at ~6.5 Hz; throttle software jsQR to 4 Hz to avoid freezing Unity WebGL
-          var intervalMs = this._barcodeDetector ? 150 : 250;
+          // Offload software jsQR to a Web Worker so Unity WebGL never stalls on iOS Safari / fallback browsers
+          if (!this._barcodeDetector && typeof Worker !== "undefined") {
+            try {
+              this._qrWorker = new Worker("qr-worker.js");
+              this._qrWorker.onmessage = function (e) {
+                var res = e.data;
+                if (res && res.found && res.corners) {
+                  self.updateQRAnchorFromCorners(res.corners, res.width, res.height);
+                } else {
+                  self.clearQRIfStale();
+                }
+                self._qrBusy = false;
+              };
+              this._qrWorker.onerror = function () {
+                self._qrWorker = null;
+                self._qrBusy = false;
+              };
+            } catch (_) {
+              this._qrWorker = null;
+            }
+          }
+
+          // Native BarcodeDetector ~8 Hz, Web Worker jsQR ~6 Hz (zero main-thread jank)
+          var intervalMs = this._barcodeDetector ? 125 : 165;
           this._qrTimer = setInterval(function () {
             if (!document.hidden) {
               self.detectQRFrame();
             }
           }, intervalMs);
+        },
+
+        clearQRIfStale: function () {
+          var nowSec = performance.now() * 0.001;
+          if (this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.75) {
+            this.qrAnchor.valid = false;
+            if (this._lastBadge !== "gyro") {
+              this._lastBadge = "gyro";
+              this.setModeBadge("Mode: Camera + Gyro (3DoF)");
+            }
+            var lockBox = document.querySelector("#qr-lock-box");
+            if (lockBox) lockBox.style.display = "none";
+          }
         },
 
         stopQRTracker: function () {
@@ -382,6 +418,14 @@
             this.qrAnchor.sizeFraction += (rawSizeFraction - this.qrAnchor.sizeFraction) * 0.25;
             this.qrAnchor.rollDeg = rollDeg;
           }
+          var cornersUV = this.qrAnchor.cornersUV;
+          for (var ci = 0; ci < 4; ci++) {
+            var csx = (corners[ci].x / vidW) * drawW - offsetX;
+            var csy = (corners[ci].y / vidH) * drawH - offsetY;
+            cornersUV[ci * 2] = csx / viewW;
+            cornersUV[ci * 2 + 1] = 1.0 - (csy / viewH);
+          }
+
           this.qrAnchor.valid = true;
           this.qrAnchor.timestampSec = performance.now() * 0.001;
           if (this._lastBadge !== "qr") {
@@ -404,57 +448,43 @@
             return;
           }
           this._qrBusy = true;
-          try {
-            var nowSec = performance.now() * 0.001;
-            var found = false;
-            var vw = videoEl.videoWidth;
-            var vh = videoEl.videoHeight;
+          var vw = videoEl.videoWidth;
+          var vh = videoEl.videoHeight;
 
-            if (this._barcodeDetector) {
-              try {
-                var results = await this._barcodeDetector.detect(videoEl);
-                if (results && results.length > 0 && results[0].cornerPoints && results[0].cornerPoints.length >= 4) {
-                  this.updateQRAnchorFromCorners(results[0].cornerPoints, vw, vh);
-                  found = true;
-                }
-              } catch (_) {
-                this._barcodeDetector = null;
+          if (this._barcodeDetector) {
+            try {
+              var results = await this._barcodeDetector.detect(videoEl);
+              if (results && results.length > 0 && results[0].cornerPoints && results[0].cornerPoints.length >= 4) {
+                this.updateQRAnchorFromCorners(results[0].cornerPoints, vw, vh);
+              } else {
+                this.clearQRIfStale();
               }
+            } catch (_) {
+              this._barcodeDetector = null;
+            } finally {
+              this._qrBusy = false;
             }
+            return;
+          }
 
-            if (!found && typeof jsQR === "function" && this._qrCtx) {
-              // Keep jsQR scan width compact (320px) so it stays fast on the main thread
-              var targetW = Math.min(vw, 320);
+          if (this._qrWorker && this._qrCtx) {
+            try {
+              var targetW = Math.min(vw, 480);
               var targetH = Math.round(vh * (targetW / vw));
               this._qrCanvas.width = targetW;
               this._qrCanvas.height = targetH;
               this._qrCtx.drawImage(videoEl, 0, 0, targetW, targetH);
               var img = this._qrCtx.getImageData(0, 0, targetW, targetH);
-              var code = jsQR(img.data, targetW, targetH, { inversionAttempts: "dontInvert" });
-              if (code && code.location) {
-                var loc = code.location;
-                this.updateQRAnchorFromCorners([
-                  loc.topLeftCorner,
-                  loc.topRightCorner,
-                  loc.bottomRightCorner,
-                  loc.bottomLeftCorner
-                ], targetW, targetH);
-                found = true;
-              }
+              // Transfer underlying ArrayBuffer with zero copy to Web Worker
+              this._qrWorker.postMessage({ buffer: img.data.buffer, width: targetW, height: targetH }, [img.data.buffer]);
+            } catch (_) {
+              this._qrBusy = false;
             }
-
-            if (!found && this.qrAnchor.valid && (nowSec - this.qrAnchor.timestampSec) > 0.75) {
-              this.qrAnchor.valid = false;
-              if (this._lastBadge !== "gyro") {
-                this._lastBadge = "gyro";
-                this.setModeBadge("Mode: Camera + Gyro (3DoF)");
-              }
-              var lockBox = document.querySelector("#qr-lock-box");
-              if (lockBox) lockBox.style.display = "none";
-            }
-          } finally {
-            this._qrBusy = false;
+            return;
           }
+
+          this.clearQRIfStale();
+          this._qrBusy = false;
         },
 
         getScreenAngle: function () {
@@ -626,9 +656,21 @@
             return origRequestSession(mode, options);
           }
 
+          var overlayRoot = document.getElementById("webar-container");
+          var enhancedOpts = Object.assign({}, options || {});
+          var optList = Array.isArray(enhancedOpts.optionalFeatures) ? enhancedOpts.optionalFeatures.slice() : [];
+          if (optList.indexOf("hit-test") < 0) optList.push("hit-test");
+          if (optList.indexOf("anchors") < 0) optList.push("anchors");
+          if (overlayRoot && optList.indexOf("dom-overlay") < 0) {
+            optList.push("dom-overlay");
+            enhancedOpts.domOverlay = { root: overlayRoot };
+          }
+          enhancedOpts.optionalFeatures = optList;
+
           var candidates = [
+            enhancedOpts,
             options || {},
-            { requiredFeatures: ["local"], optionalFeatures: ["hit-test"] },
+            { requiredFeatures: ["local"], optionalFeatures: ["hit-test", "anchors"] },
             { requiredFeatures: [], optionalFeatures: ["local", "hit-test"] },
             {}
           ];

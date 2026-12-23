@@ -17,11 +17,13 @@ namespace ARGame.WebAR
         [SerializeField] private float maxRaycastDistance = 12f;
         [SerializeField] private float fallbackDistance = 2.0f;
 
-        [Header("WebGL Standing Height & IMU Filtering")]
+        [Header("WebGL Standing Height & One-Euro IMU Filter")]
         [Tooltip("Assumed phone height above the floor plane in browser 3DoF AR mode (meters).")]
         [SerializeField] private float standingCameraHeight = 1.35f;
-        [Tooltip("Higher values feel snappier with lower latency.")]
-        [SerializeField] private float rotationSmoothSpeed = 22f;
+        [Tooltip("Lower = steadier when holding still.")]
+        [SerializeField] private float imuMinCutoff = 1.6f;
+        [Tooltip("Higher = faster response during quick phone turns.")]
+        [SerializeField] private float imuBeta = 0.14f;
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
@@ -31,7 +33,7 @@ namespace ARGame.WebAR
         private static extern int WebAR_GetOrientation(float[] outValues);
 
         private readonly float[] _orientationBuffer = new float[4];
-        private bool _hasInitialRotation;
+        private OneEuroQuaternionFilter _orientationFilter;
 #endif
 
         public bool IsSessionReady { get; private set; }
@@ -46,6 +48,9 @@ namespace ARGame.WebAR
             {
                 targetCamera = Camera.main;
             }
+#if UNITY_WEBGL && !UNITY_EDITOR
+            _orientationFilter = new OneEuroQuaternionFilter(imuMinCutoff, imuBeta, 1.0f);
+#endif
         }
 
         public void StartSession()
@@ -99,17 +104,10 @@ namespace ARGame.WebAR
                     _orientationBuffer[2],
                     _orientationBuffer[3]);
 
-                if (!_hasInitialRotation)
-                {
-                    targetCamera.transform.rotation = targetRot;
-                    _hasInitialRotation = true;
-                }
-                else
-                {
-                    float dt = Mathf.Min(Time.deltaTime, 0.05f);
-                    float t = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);
-                    targetCamera.transform.rotation = Quaternion.Slerp(targetCamera.transform.rotation, targetRot, t);
-                }
+                float dt = Mathf.Min(Time.deltaTime, 0.05f);
+                targetCamera.transform.rotation = _orientationFilter != null
+                    ? _orientationFilter.Filter(targetRot, dt)
+                    : targetRot;
             }
 #endif
         }

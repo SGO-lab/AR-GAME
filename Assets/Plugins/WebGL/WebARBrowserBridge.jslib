@@ -33,13 +33,21 @@ mergeInto(LibraryManager.library, {
             HEAPF32[idx + 2] = a.sizeFraction;
             HEAPF32[idx + 3] = a.rollDeg;
             HEAPF32[idx + 4] = a.timestampSec;
+            var c = a.cornersUV;
+            if (c && c.length >= 8) {
+                for (var i = 0; i < 8; i++) {
+                    HEAPF32[idx + 5 + i] = c[i];
+                }
+            } else {
+                for (var j = 0; j < 8; j++) {
+                    HEAPF32[idx + 5 + j] = 0;
+                }
+            }
             return 1;
         }
-        HEAPF32[idx] = 0;
-        HEAPF32[idx + 1] = 0;
-        HEAPF32[idx + 2] = 0;
-        HEAPF32[idx + 3] = 0;
-        HEAPF32[idx + 4] = 0;
+        for (var k = 0; k < 13; k++) {
+            HEAPF32[idx + k] = 0;
+        }
         return 0;
     }
 });

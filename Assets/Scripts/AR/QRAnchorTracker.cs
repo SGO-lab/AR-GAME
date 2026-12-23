@@ -4,9 +4,9 @@ using UnityEngine;
 namespace ARGame.WebAR
 {
     /// <summary>
-    /// Continuously tracks the physical QR code inside the live browser camera feed (3DoF fallback mode)
-    /// and locks the game board in LateUpdate (after camera rotation) with a single fast follow stage
-    /// to eliminate execution-order jitter and cascading smoothing lag.
+    /// Tracks the physical QR code inside the live browser camera feed (3DoF fallback mode)
+    /// using planar 4-corner 6DoF homography pose estimation + adaptive One-Euro filtering.
+    /// Runs in LateUpdate (after camera rotation) and pauses automatically during native WebXR ARCore.
     /// </summary>
     public sealed class QRAnchorTracker : MonoBehaviour
     {
@@ -19,13 +19,17 @@ namespace ARGame.WebAR
         [Header("QR Physical Calibration")]
         [Tooltip("Width of the printed/displayed QR code (black outer border to border) in meters.")]
         [SerializeField] private float printedQRSizeMeters = 0.12f;
+        [SerializeField] private bool use6DoFHomographyPose = true;
+        [Tooltip("If enabled, tilts the board flush to angled posters/tables; off keeps the board upright facing the player.")]
+        [SerializeField] private bool alignToSurfaceNormal = false;
         [SerializeField] private float minDistance = 0.30f;
         [SerializeField] private float maxDistance = 3.5f;
 
-        [Header("Responsiveness (Single-Stage Smoothing)")]
-        [SerializeField] private float followSpeed = 18f;
-        [SerializeField] private float distanceSmoothSpeed = 4f;
-        [SerializeField] private float rotationSmoothSpeed = 14f;
+        [Header("One-Euro Adaptive Smoothing")]
+        [SerializeField] private float posMinCutoff = 1.4f;
+        [SerializeField] private float posBeta = 0.35f;
+        [SerializeField] private float rotMinCutoff = 1.6f;
+        [SerializeField] private float rotBeta = 0.15f;
 
         public bool IsQRLocked { get; private set; }
 
@@ -33,10 +37,13 @@ namespace ARGame.WebAR
         [DllImport("__Internal")]
         private static extern int WebAR_GetQRAnchor(float[] outValues);
 
-        private readonly float[] _qrBuffer = new float[5];
+        // [u, v, sizeFraction, rollDeg, timestamp, tlU, tlV, trU, trV, brU, brV, blU, blV]
+        private readonly float[] _qrBuffer = new float[13];
+        private OneEuroVector3Filter _posFilter;
+        private OneEuroQuaternionFilter _rotFilter;
         private float _lastTimestamp;
-        private Vector2 _targetUV;
-        private float _smoothedDistance;
+        private Vector3 _latestTargetPos;
+        private Quaternion _latestTargetRot = Quaternion.identity;
         private bool _hasPose;
 #endif
 
@@ -54,9 +61,12 @@ namespace ARGame.WebAR
             {
                 placementController = GetComponent<ARPlacementController>();
             }
+#if UNITY_WEBGL && !UNITY_EDITOR
+            _posFilter = new OneEuroVector3Filter(posMinCutoff, posBeta, 1.0f);
+            _rotFilter = new OneEuroQuaternionFilter(rotMinCutoff, rotBeta, 1.0f);
+#endif
         }
 
-        // LateUpdate guarantees BrowserARSurfaceProvider has already rotated targetCamera for this frame.
         private void LateUpdate()
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -78,6 +88,7 @@ namespace ARGame.WebAR
                 return;
             }
 
+            float dt = Mathf.Min(Time.deltaTime, 0.05f);
             int found = WebAR_GetQRAnchor(_qrBuffer);
             if (found == 1)
             {
@@ -95,20 +106,43 @@ namespace ARGame.WebAR
                 if (timestamp > _lastTimestamp && sizeFraction > 0.015f)
                 {
                     _lastTimestamp = timestamp;
-                    float focalFraction = 0.5f / Mathf.Tan(targetCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
-                    float rawDistance = Mathf.Clamp((printedQRSizeMeters * focalFraction) / sizeFraction, minDistance, maxDistance);
+                    bool solved6DoF = false;
 
-                    _targetUV = new Vector2(u, v);
-                    if (!_hasPose)
+                    if (use6DoFHomographyPose)
                     {
-                        _smoothedDistance = rawDistance;
-                        _hasPose = true;
+                        Vector2 tl = new Vector2(_qrBuffer[5], _qrBuffer[6]);
+                        Vector2 tr = new Vector2(_qrBuffer[7], _qrBuffer[8]);
+                        Vector2 br = new Vector2(_qrBuffer[9], _qrBuffer[10]);
+                        Vector2 bl = new Vector2(_qrBuffer[11], _qrBuffer[12]);
+
+                        if (PlanarHomographyPoseSolver.TrySolve(
+                            tl, tr, br, bl,
+                            printedQRSizeMeters,
+                            targetCamera.fieldOfView,
+                            targetCamera.aspect,
+                            out Vector3 camLocalPos,
+                            out Quaternion camLocalRot))
+                        {
+                            float dist = Mathf.Clamp(camLocalPos.magnitude, minDistance, maxDistance);
+                            camLocalPos = camLocalPos.normalized * dist;
+                            _latestTargetPos = targetCamera.transform.TransformPoint(camLocalPos);
+                            _latestTargetRot = alignToSurfaceNormal
+                                ? targetCamera.transform.rotation * camLocalRot
+                                : ComputeFacingRotation(_latestTargetPos);
+                            solved6DoF = true;
+                        }
                     }
-                    else
+
+                    if (!solved6DoF)
                     {
-                        float distT = 1f - Mathf.Exp(-distanceSmoothSpeed * Mathf.Min(Time.deltaTime, 0.05f));
-                        _smoothedDistance = Mathf.Lerp(_smoothedDistance, rawDistance, distT);
+                        float focalFraction = 0.5f / Mathf.Tan(targetCamera.fieldOfView * 0.5f * Mathf.Deg2Rad);
+                        float dist = Mathf.Clamp((printedQRSizeMeters * focalFraction) / sizeFraction, minDistance, maxDistance);
+                        Ray ray = targetCamera.ViewportPointToRay(new Vector3(u, v, 0f));
+                        _latestTargetPos = ray.GetPoint(dist);
+                        _latestTargetRot = ComputeFacingRotation(_latestTargetPos);
                     }
+
+                    _hasPose = true;
                 }
             }
             else
@@ -118,22 +152,24 @@ namespace ARGame.WebAR
 
             if (_hasPose && IsQRLocked && gameBoardObject.activeInHierarchy)
             {
-                float dt = Mathf.Min(Time.deltaTime, 0.05f);
-                Ray ray = targetCamera.ViewportPointToRay(new Vector3(_targetUV.x, _targetUV.y, 0f));
-                Vector3 targetPos = ray.GetPoint(_smoothedDistance);
-                float posT = 1f - Mathf.Exp(-followSpeed * dt);
-                gameBoardObject.transform.position = Vector3.Lerp(gameBoardObject.transform.position, targetPos, posT);
+                gameBoardObject.transform.position = _posFilter != null
+                    ? _posFilter.Filter(_latestTargetPos, dt)
+                    : _latestTargetPos;
 
-                Vector3 toCamera = targetCamera.transform.position - targetPos;
-                toCamera.y = 0f;
-                if (toCamera.sqrMagnitude > 0.001f)
-                {
-                    Quaternion targetRot = Quaternion.LookRotation(toCamera.normalized, Vector3.up);
-                    float rotT = 1f - Mathf.Exp(-rotationSmoothSpeed * dt);
-                    gameBoardObject.transform.rotation = Quaternion.Slerp(gameBoardObject.transform.rotation, targetRot, rotT);
-                }
+                gameBoardObject.transform.rotation = _rotFilter != null
+                    ? _rotFilter.Filter(_latestTargetRot, dt)
+                    : _latestTargetRot;
             }
 #endif
+        }
+
+        private Quaternion ComputeFacingRotation(Vector3 boardPos)
+        {
+            Vector3 toCamera = targetCamera.transform.position - boardPos;
+            toCamera.y = 0f;
+            return toCamera.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(toCamera.normalized, Vector3.up)
+                : gameBoardObject.transform.rotation;
         }
     }
 }
