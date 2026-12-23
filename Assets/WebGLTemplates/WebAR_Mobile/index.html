@@ -365,6 +365,62 @@
         });
       };
 
+      // Wrap navigator.xr.requestSession so silent rejections in webxr.jspre show real errors
+      // and retry with 'local' if a phone rejects 'local-floor'.
+      (function patchWebXRRequestSession() {
+        if (!navigator.xr || typeof navigator.xr.requestSession !== "function") {
+          return;
+        }
+        var origRequestSession = navigator.xr.requestSession.bind(navigator.xr);
+        navigator.xr.requestSession = async function (mode, options) {
+          try {
+            var session = await origRequestSession(mode, options);
+            if (mode === "immersive-ar" && webxrARBtn) {
+              webxrARBtn.style.display = "none";
+              session.addEventListener("end", function () {
+                if (window.WebARBridge.isWebXRARSupported) {
+                  webxrARBtn.style.display = "block";
+                }
+              });
+            }
+            return session;
+          } catch (err) {
+            var errName = err && err.name ? err.name : "";
+            var errMsg = err && err.message ? err.message : String(err);
+
+            if (mode === "immersive-ar" && errName === "NotSupportedError" && options && Array.isArray(options.requiredFeatures) && options.requiredFeatures.indexOf("local-floor") >= 0) {
+              try {
+                var fallbackOpts = Object.assign({}, options, { requiredFeatures: ["local"] });
+                var fallbackSession = await origRequestSession(mode, fallbackOpts);
+                if (webxrARBtn) {
+                  webxrARBtn.style.display = "none";
+                  fallbackSession.addEventListener("end", function () {
+                    if (window.WebARBridge.isWebXRARSupported) {
+                      webxrARBtn.style.display = "block";
+                    }
+                  });
+                }
+                return fallbackSession;
+              } catch (err2) {
+                errName = err2 && err2.name ? err2.name : errName;
+                errMsg = err2 && err2.message ? err2.message : String(err2);
+              }
+            }
+
+            console.error("[WebXR] requestSession failed:", errName, errMsg);
+            if (mode === "immersive-ar" && errName === "SecurityError") {
+              unityShowBanner("Tap the green 'Enter 6DoF WebXR AR' button at the bottom to start AR.", "warning");
+            } else {
+              unityShowBanner("WebXR Error (" + errName + "): " + errMsg, "error");
+            }
+            if (window.WebARBridge.isWebXRARSupported && webxrARBtn) {
+              webxrARBtn.style.display = "block";
+            }
+            throw err;
+          }
+        };
+      })();
+
       // Listen for De-Panther WebXR AR capability checks (Android Chrome ARCore)
       var webxrARBtn = document.querySelector("#webxr-enter-ar-btn");
       document.addEventListener("onARSupportedCheck", function (event) {
@@ -378,8 +434,13 @@
       if (webxrARBtn) {
         webxrARBtn.addEventListener("click", function () {
           if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.WebXR && typeof window.unityInstance.Module.WebXR.toggleAR === "function") {
-            webxrARBtn.style.display = "none";
+            webxrARBtn.textContent = "Starting AR...";
             window.unityInstance.Module.WebXR.toggleAR();
+            setTimeout(function () {
+              webxrARBtn.textContent = "Enter 6DoF WebXR AR";
+            }, 3000);
+          } else {
+            unityShowBanner("WebXR is still initializing. Wait 1 second and tap again.", "warning");
           }
         });
       }
